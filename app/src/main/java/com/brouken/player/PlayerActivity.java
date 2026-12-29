@@ -203,6 +203,7 @@ public class PlayerActivity extends Activity {
     private Thread nextUriThread;
     public Thread frameRateSwitchThread;
     volatile int frameRateSwitchGeneration = 0;
+    int targetDisplayModeId = 0;
     private Runnable frameRateWatchdog;
 
     public static boolean restoreControllerTimeout = false;
@@ -875,6 +876,7 @@ public class PlayerActivity extends Activity {
         }
         cancelFrameRateWatchdogAndListener();
         if (resetPreferredMode && Build.VERSION.SDK_INT >= 23) {
+            targetDisplayModeId = 0;
             Window window = getWindow();
             if (window != null) {
                 WindowManager.LayoutParams lp = window.getAttributes();
@@ -1364,6 +1366,9 @@ public class PlayerActivity extends Activity {
         ExoPlayer.Builder playerBuilder = new ExoPlayer.Builder(this, renderersFactory)
                 .setTrackSelector(trackSelector)
                 .setMediaSourceFactory(new DefaultMediaSourceFactory(this, extractorsFactory));
+        if (mPrefs.frameRateMatching) {
+            playerBuilder.setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF);
+        }
 
         if (haveMedia && isNetworkUri) {
             if (mPrefs.mediaUri.getScheme().toLowerCase().startsWith("http")) {
@@ -1711,6 +1716,13 @@ public class PlayerActivity extends Activity {
                                         Window w = getWindow();
                                         Display currentDisplay = (w != null && w.getDecorView() != null) ? w.getDecorView().getDisplay() : null;
                                         if (currentDisplay != null && displayId != currentDisplay.getDisplayId()) {
+                                            return;
+                                        }
+                                        Display.Mode activeMode = currentDisplay != null ? currentDisplay.getMode() : null;
+                                        if (activeMode != null && mBrightnessControl != null) {
+                                            mBrightnessControl.setActiveRefreshRateHz(activeMode.getRefreshRate());
+                                        }
+                                        if (targetDisplayModeId <= 0 || activeMode == null || activeMode.getModeId() != targetDisplayModeId) {
                                             return;
                                         }
                                         if (play) {

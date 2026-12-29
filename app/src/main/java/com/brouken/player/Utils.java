@@ -553,15 +553,21 @@ class Utils {
                                 RefreshRateMatcher.selectBestMode(frameRate, activeOption, options);
 
                         if (modeBest != null) {
-                            switchingModes = modeBest.modeId != activeMode.getModeId();
-                            if (switchingModes) {
-                                Window window = activity.getWindow();
+                            activity.targetDisplayModeId = modeBest.modeId;
+                            if (activity.mBrightnessControl != null) {
+                                activity.mBrightnessControl.setActiveRefreshRateHz(modeBest.refreshRate);
+                            }
+                            Window window = activity.getWindow();
+                            if (window != null) {
                                 WindowManager.LayoutParams layoutParams = window.getAttributes();
-                                layoutParams.preferredDisplayModeId = modeBest.modeId;
-                                window.setAttributes(layoutParams);
-                                if (play) {
-                                    activity.armFrameRateWatchdog(true);
+                                if (layoutParams.preferredDisplayModeId != modeBest.modeId) {
+                                    layoutParams.preferredDisplayModeId = modeBest.modeId;
+                                    window.setAttributes(layoutParams);
                                 }
+                            }
+                            switchingModes = modeBest.modeId != activeMode.getModeId();
+                            if (switchingModes && play) {
+                                activity.armFrameRateWatchdog(true);
                             }
                             if (BuildConfig.DEBUG)
                                 Toast.makeText(activity, modesLog + "\n" +

@@ -3,20 +3,29 @@ package com.brouken.player;
 /**
  * Pure-Java HDR headroom & perceptual brightness controller.
  *
- * Maps the player's brightness slider (0..1 or 0..30 steps) onto the display's
- * unclipped maximum HDR/SDR ratio window [readabilityFloorNits, max8xCeilingNits]
- * using a perceptual gamma curve (x^2.2), with debounced + hysteresis-filtered
- * live HDR/SDR ratio tracking to prevent feedback oscillation.
+ * Uses a hybrid smear-safe HDR curve when HDR headroom lock is enabled:
+ * - Steps 0..20 (slider 0..2/3): perceptual gamma (u^2.2) across
+ *   [readabilityFloorNits, max8xCeilingNits] (default 70..175 nits on Pixel 8a),
+ *   staying above the OLED black-smear zone while preserving full 8.0x HDR headroom.
+ * - Steps 21..30 (slider 2/3..1): smooth perceptual boost (v^2.2) from
+ *   max8xCeilingNits (175 nits) up to full panel peak (1400 nits / screenBrightness=1.0)
+ *   so dark night scenes can always reach true max brightness.
+ *
+ * Live Display.getHdrSdrRatio() callbacks are debounced + hysteresis-filtered for
+ * HUD telemetry and thermal-cap detection without ever latching brightness downward.
  */
 public class HdrHeadroomController {
 
     public static final int MAX_STEPS = 30;
+    public static final int HDR_SWEET_SPOT_STEP = 20;
+    public static final float HDR_SWEET_SPOT_FRACTION = HDR_SWEET_SPOT_STEP / (float) MAX_STEPS;
+
     public static final float DEFAULT_PANEL_MIN_NITS = 2.0f;
     public static final float DEFAULT_PANEL_NBM_MAX_NITS = 800.0f;
     public static final float DEFAULT_PANEL_NBM_TRANSITION = 0.57f;
     public static final float DEFAULT_PANEL_HBM_MAX_NITS = 1400.0f;
     public static final float DEFAULT_TARGET_HDR_SDR_RATIO = 8.0f;
-    public static final float DEFAULT_READABILITY_FLOOR_NITS = 40.0f;
+    public static final float DEFAULT_READABILITY_FLOOR_NITS = 70.0f;
     public static final long DEFAULT_DEBOUNCE_MS = 400L;
     public static final float DEFAULT_HYSTERESIS_FRACTION = 0.05f;
     public static final double PERCEPTUAL_GAMMA = 2.2;
@@ -94,21 +103,24 @@ public class HdrHeadroomController {
     }
 
     /**
-     * Effective upper SDR brightness ceiling (in nits) that preserves the target HDR/SDR ratio,
-     * never dropping below {@link #readabilityFloorNits}.
+     * Unthrottled 8.0x HDR sweet-spot SDR ceiling (in nits) at step 20/30,
+     * never dropping below {@link #readabilityFloorNits} and never collapsed
+     * by transient thermal or ratio callbacks.
      */
     public float getEffectiveMaxSdrNits() {
-        float unclippedCeiling = estimatedPeakNits / targetHdrSdrRatio;
+        float unclippedCeiling = panelHbmMaxNits / targetHdrSdrRatio;
         return Math.max(readabilityFloorNits, Math.min(unclippedCeiling, panelHbmMaxNits));
     }
 
     /**
-     * Feeds a live {@code Display.getHdrSdrRatio()} callback into the controller.
+     * Feeds a live {@code Display.getHdrSdrRatio()} callback into the controller
+     * for debounced + hysteresis-filtered telemetry and thermal-cap detection.
+     * Does not clamp or lower the user's brightness curve.
      *
      * @param liveRatio               Live HDR/SDR ratio reported by Android Display API.
      * @param currentScreenBrightness Current linear window brightness in [0.0, 1.0].
      * @param nowMs                   Monotonic timestamp in milliseconds.
-     * @return true if the sample was accepted and updated internal headroom state; false if filtered.
+     * @return true if the sample was accepted and updated internal telemetry; false if filtered.
      */
     public boolean onHdrSdrRatioChanged(float liveRatio, float currentScreenBrightness, long nowMs) {
         if (Float.isNaN(liveRatio) || Float.isInfinite(liveRatio) || liveRatio < 1.0f) {
@@ -134,14 +146,11 @@ public class HdrHeadroomController {
 
         float sdrNits = brightnessToNits(clamp(currentScreenBrightness, 0.0f, 1.0f));
 
-        // On Pixel 8a, Android's sdrToHdrRatioSpline ramps 4.0x -> 8.0x between 2 and 5 nits.
-        // Only infer a thermal/power ceiling when SDR is >= 5 nits and live ratio is below target.
         if (sdrNits >= 5.0f && liveRatio < targetHdrSdrRatio * 0.98f) {
             float inferredPeak = clamp(sdrNits * liveRatio, panelMinNits, panelHbmMaxNits);
             estimatedPeakNits = inferredPeak;
             thermalCapped = inferredPeak < panelHbmMaxNits * 0.95f;
         } else if (liveRatio >= targetHdrSdrRatio * 0.98f) {
-            // Unclipped headroom restored: recover toward full HBM peak.
             estimatedPeakNits = panelHbmMaxNits;
             thermalCapped = false;
         }
@@ -151,6 +160,10 @@ public class HdrHeadroomController {
 
     /**
      * Maps a normalized slider position [0.0, 1.0] to Android window screenBrightness [0.0, 1.0].
+     *
+     * When {@code hdrHeadroomLockEnabled} is true:
+     * - [0.0, 20/30]: perceptual gamma curve from readabilityFloorNits (default 70) to sweet-spot (175 nits).
+     * - (20/30, 1.0]: smooth perceptual boost from sweet-spot (175 nits) to panelHbmMaxNits (1400 nits / 1.0).
      */
     public float sliderFractionToScreenBrightness(float sliderFraction, boolean hdrHeadroomLockEnabled) {
         float clamped = clamp(sliderFraction, 0.0f, 1.0f);
@@ -160,9 +173,17 @@ public class HdrHeadroomController {
             return clamp((float) (d * d), 0.0f, 1.0f);
         }
 
-        double perceptual = Math.pow(clamped, PERCEPTUAL_GAMMA);
-        float maxSdr = getEffectiveMaxSdrNits();
-        float targetNits = (float) (readabilityFloorNits + perceptual * (maxSdr - readabilityFloorNits));
+        float sweetSpotNits = getEffectiveMaxSdrNits();
+        float targetNits;
+        if (clamped <= HDR_SWEET_SPOT_FRACTION) {
+            float u = clamp(clamped / HDR_SWEET_SPOT_FRACTION, 0.0f, 1.0f);
+            double perceptual = Math.pow(u, PERCEPTUAL_GAMMA);
+            targetNits = (float) (readabilityFloorNits + perceptual * (sweetSpotNits - readabilityFloorNits));
+        } else {
+            float v = clamp((clamped - HDR_SWEET_SPOT_FRACTION) / (1.0f - HDR_SWEET_SPOT_FRACTION), 0.0f, 1.0f);
+            double boost = Math.pow(v, PERCEPTUAL_GAMMA);
+            targetNits = (float) (sweetSpotNits + boost * (panelHbmMaxNits - sweetSpotNits));
+        }
         return clamp(nitsToBrightness(targetNits), 0.0f, 1.0f);
     }
 

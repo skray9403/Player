@@ -1,7 +1,12 @@
 package com.brouken.player;
 
 import android.app.Activity;
+import android.content.pm.ActivityInfo;
+import android.os.Build;
+import android.view.Window;
 import android.view.WindowManager;
+
+import androidx.annotation.RequiresApi;
 
 import java.util.Locale;
 
@@ -38,6 +43,7 @@ class BrightnessControl {
     public void setHdrVideo(final boolean isHdrVideo) {
         if (this.hdrVideoActive != isHdrVideo) {
             this.hdrVideoActive = isHdrVideo;
+            applyWindowHdrMode(isHdrVideo);
             applyCurrentLevelSilently();
         }
     }
@@ -70,9 +76,8 @@ class BrightnessControl {
         if (currentBrightness < 0f) {
             return;
         }
-        if (headroomController.onHdrSdrRatioChanged(ratio, currentBrightness, nowMs)) {
-            applyCurrentLevelSilently();
-        }
+        // Update telemetry & thermal-cap tracking only; never re-apply or crush screenBrightness.
+        headroomController.onHdrSdrRatioChanged(ratio, currentBrightness, nowMs);
     }
 
     public void applyCurrentLevelSilently() {
@@ -82,13 +87,34 @@ class BrightnessControl {
     }
 
     public float getScreenBrightness() {
-        return activity.getWindow().getAttributes().screenBrightness;
+        Window window = activity.getWindow();
+        if (window == null) {
+            return WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+        }
+        return window.getAttributes().screenBrightness;
     }
 
     public void setScreenBrightness(final float brightness) {
-        WindowManager.LayoutParams lp = activity.getWindow().getAttributes();
+        Window window = activity.getWindow();
+        if (window == null) {
+            return;
+        }
+        WindowManager.LayoutParams lp = window.getAttributes();
         lp.screenBrightness = brightness;
-        activity.getWindow().setAttributes(lp);
+        window.setAttributes(lp);
+    }
+
+    private void applyWindowHdrMode(final boolean isHdrVideo) {
+        Window window = activity.getWindow();
+        if (window == null) {
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 26) {
+            Api26HdrWindowHelper.setColorMode(window, isHdrVideo);
+        }
+        if (Build.VERSION.SDK_INT >= 35) {
+            Api35HdrWindowHelper.setDesiredHdrHeadroom(window, isHdrVideo ? HdrHeadroomController.DEFAULT_TARGET_HDR_SDR_RATIO : 0f);
+        }
     }
 
     public void changeBrightness(final CustomPlayerView playerView, final boolean increase, final boolean canSetAuto) {
@@ -127,5 +153,21 @@ class BrightnessControl {
 
     float levelToBrightness(final int level) {
         return headroomController.stepToScreenBrightness(level, isHdrHeadroomLockActive());
+    }
+
+    @RequiresApi(26)
+    private static final class Api26HdrWindowHelper {
+        static void setColorMode(final Window window, final boolean isHdr) {
+            window.setColorMode(isHdr ? ActivityInfo.COLOR_MODE_HDR : ActivityInfo.COLOR_MODE_DEFAULT);
+        }
+    }
+
+    @RequiresApi(35)
+    private static final class Api35HdrWindowHelper {
+        static void setDesiredHdrHeadroom(final Window window, final float headroom) {
+            WindowManager.LayoutParams lp = window.getAttributes();
+            lp.setDesiredHdrHeadroom(headroom);
+            window.setAttributes(lp);
+        }
     }
 }

@@ -74,9 +74,9 @@ class Prefs {
 
     public boolean tunneling = false;
     public boolean skipSilence = false;
-    public boolean frameRateMatching = false;
+    public boolean frameRateMatching = true;
     public boolean hdrHeadroomLock = true;
-    public float hdrReadabilityFloor = HdrHeadroomController.FLOOR_ROOM_NITS;
+    public float hdrReadabilityFloor = HdrHeadroomController.FLOOR_BRIGHT_NITS;
     public boolean repeatToggle = false;
     public String fileAccess = "auto";
     public int decoderPriority = DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON;
@@ -129,15 +129,15 @@ class Prefs {
         try {
             String floorStr = mSharedPreferences.getString(
                     PREF_KEY_HDR_READABILITY_FLOOR,
-                    String.valueOf((int) HdrHeadroomController.FLOOR_ROOM_NITS)
+                    String.valueOf((int) HdrHeadroomController.FLOOR_BRIGHT_NITS)
             );
-            float parsedFloor = floorStr != null ? Float.parseFloat(floorStr) : HdrHeadroomController.FLOOR_ROOM_NITS;
+            float parsedFloor = floorStr != null ? Float.parseFloat(floorStr) : HdrHeadroomController.FLOOR_BRIGHT_NITS;
             hdrReadabilityFloor = Math.max(
                     HdrHeadroomController.FLOOR_DIM_NITS,
                     Math.min(HdrHeadroomController.FLOOR_BRIGHT_NITS, parsedFloor)
             );
         } catch (NumberFormatException | ClassCastException ignored) {
-            hdrReadabilityFloor = HdrHeadroomController.FLOOR_ROOM_NITS;
+            hdrReadabilityFloor = HdrHeadroomController.FLOOR_BRIGHT_NITS;
         }
         repeatToggle = mSharedPreferences.getBoolean(PREF_KEY_REPEAT_TOGGLE, repeatToggle);
         fileAccess = mSharedPreferences.getString(PREF_KEY_FILE_ACCESS, fileAccess);

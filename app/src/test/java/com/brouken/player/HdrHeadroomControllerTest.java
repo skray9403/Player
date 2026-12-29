@@ -11,9 +11,9 @@ public class HdrHeadroomControllerTest {
 
     public static void main(String[] args) {
         testSplineRoundTrip();
-        testUnclippedEightXCeiling();
+        testHybridSmearSafeHdrCurve();
         testPerceptualCurveMonotonicAndBounded();
-        testThermalCapShrinksCeilingButRespectsFloor();
+        testThermalTelemetryNeverCollapsesBrightnessCurve();
         testDebounceAndHysteresisPreventOscillation();
         testLegacyFallbackWhenLockDisabled();
         testHudFormatting();
@@ -30,7 +30,7 @@ public class HdrHeadroomControllerTest {
         assertNear("nbm transition nits", 800.0f, c.brightnessToNits(0.57f), 0.01f);
         assertNear("hbm max nits", 1400.0f, c.brightnessToNits(1.0f), 0.01f);
 
-        float[] testNits = {2f, 20f, 40f, 100f, 175f, 463f, 800f, 1100f, 1400f};
+        float[] testNits = {2f, 20f, 40f, 70f, 100f, 175f, 463f, 800f, 1100f, 1400f};
         for (float n : testNits) {
             float b = c.nitsToBrightness(n);
             float roundTrip = c.brightnessToNits(b);
@@ -38,16 +38,22 @@ public class HdrHeadroomControllerTest {
         }
     }
 
-    private static void testUnclippedEightXCeiling() {
+    private static void testHybridSmearSafeHdrCurve() {
         HdrHeadroomController c = new HdrHeadroomController();
-        // 1400 / 8 = 175 nits SDR ceiling
-        assertNear("default 8x ceiling", 175.0f, c.getEffectiveMaxSdrNits(), 0.05f);
-
-        float topBrightness = c.stepToScreenBrightness(HdrHeadroomController.MAX_STEPS, true);
-        assertNear("top step maps to 175 nits", 175.0f, c.brightnessToNits(topBrightness), 0.1f);
+        // Default floor is 70 nits (above Pixel 8a's ~50-nit OLED smear zone)
+        assertNear("default floor 70 nits", 70.0f, c.getReadabilityFloorNits(), 0.01f);
+        // 1400 / 8 = 175 nits sweet-spot ceiling at step 20/30
+        assertNear("default 8x sweet-spot ceiling", 175.0f, c.getEffectiveMaxSdrNits(), 0.05f);
 
         float bottomBrightness = c.stepToScreenBrightness(0, true);
-        assertNear("bottom step maps to 40 nits floor", 40.0f, c.brightnessToNits(bottomBrightness), 0.1f);
+        assertNear("step 0 maps to 70 nits floor", 70.0f, c.brightnessToNits(bottomBrightness), 0.1f);
+
+        float sweetSpotBrightness = c.stepToScreenBrightness(HdrHeadroomController.HDR_SWEET_SPOT_STEP, true);
+        assertNear("step 20 maps to 175 nits sweet spot", 175.0f, c.brightnessToNits(sweetSpotBrightness), 0.15f);
+
+        float topBrightness = c.stepToScreenBrightness(HdrHeadroomController.MAX_STEPS, true);
+        assertNear("step 30 maps to 1.0 full max brightness", 1.0f, topBrightness, 0.001f);
+        assertNear("step 30 maps to 1400 nits", 1400.0f, c.brightnessToNits(topBrightness), 0.1f);
     }
 
     private static void testPerceptualCurveMonotonicAndBounded() {
@@ -59,31 +65,36 @@ public class HdrHeadroomControllerTest {
             assertTrue("strictly increasing at step " + step, b > prev);
             prev = b;
         }
-        // Verify x^2.2 concavity: midpoint step 15 should be well below linear midpoint (107.5 nits)
-        float midNits = c.brightnessToNits(c.stepToScreenBrightness(15, true));
-        assertTrue("perceptual midpoint < linear midpoint (" + midNits + ")", midNits > 60f && midNits < 75f);
+        // Step 10 (midpoint of 0..20 HDR zone): 70 + 0.5^2.2 * (175 - 70) ~= 92.85 nits
+        float step10Nits = c.brightnessToNits(c.stepToScreenBrightness(10, true));
+        assertTrue("step 10 perceptual HDR midpoint (" + step10Nits + ")", step10Nits > 85f && step10Nits < 100f);
+
+        // Step 25 (midpoint of 20..30 boost zone): 175 + 0.5^2.2 * (1400 - 175) ~= 441.6 nits
+        float step25Nits = c.brightnessToNits(c.stepToScreenBrightness(25, true));
+        assertTrue("step 25 boost midpoint (" + step25Nits + ")", step25Nits > 400f && step25Nits < 500f);
     }
 
-    private static void testThermalCapShrinksCeilingButRespectsFloor() {
+    private static void testThermalTelemetryNeverCollapsesBrightnessCurve() {
         HdrHeadroomController c = new HdrHeadroomController();
-        // Simulate Pixel 8a warm state: SDR at ~115 nits, live ratio drops to 4.0x => ~460 nits peak
-        float b115 = c.nitsToBrightness(115.75f);
-        boolean accepted = c.onHdrSdrRatioChanged(4.0f, b115, 1000L);
+        float beforeStep20 = c.stepToScreenBrightness(20, true);
+        float beforeStep30 = c.stepToScreenBrightness(30, true);
+
+        // Simulate Pixel 8a warm state: live ratio drops to 1.7x at 175 nits
+        float b175 = c.nitsToBrightness(175.0f);
+        boolean accepted = c.onHdrSdrRatioChanged(1.7f, b175, 1000L);
         assertTrue("thermal sample accepted", accepted);
-        assertTrue("thermalCapped flag set", c.isThermalCapped());
-        assertNear("inferred peak ~463 nits", 463.0f, c.getEstimatedPeakNits(), 0.5f);
-        // 463 / 8 = 57.875 nits (> 40 nit floor)
-        assertNear("ceiling shrinks to ~57.875 nits", 57.875f, c.getEffectiveMaxSdrNits(), 0.2f);
+        assertTrue("thermalCapped flag set for telemetry", c.isThermalCapped());
+        assertNear("inferred peak ~297.5 nits", 297.5f, c.getEstimatedPeakNits(), 1.0f);
 
-        // Extreme thermal cap: peak ~200 nits => 200 / 8 = 25 nits, must clamp to 40-nit readability floor
-        float b100 = c.nitsToBrightness(100.0f);
-        c.onHdrSdrRatioChanged(2.0f, b100, 2000L);
-        assertNear("floor protects readability at 40 nits", 40.0f, c.getEffectiveMaxSdrNits(), 0.05f);
+        // Critical regression guard: sweet-spot ceiling & slider curve MUST NOT collapse!
+        assertNear("sweet-spot ceiling unchanged at 175 nits", 175.0f, c.getEffectiveMaxSdrNits(), 0.05f);
+        assertNear("step 20 unchanged under thermal cap", beforeStep20, c.stepToScreenBrightness(20, true), 0.0001f);
+        assertNear("step 30 still reaches 1.0 under thermal cap", beforeStep30, c.stepToScreenBrightness(30, true), 0.0001f);
 
-        // Recovery back to 8.0x restores full 175-nit ceiling
-        c.onHdrSdrRatioChanged(8.0f, c.nitsToBrightness(40.0f), 3000L);
+        // Recovery back to 8.0x clears thermal telemetry flag
+        c.onHdrSdrRatioChanged(8.0f, c.nitsToBrightness(70.0f), 2000L);
         assertTrue("thermal cap cleared on recovery", !c.isThermalCapped());
-        assertNear("ceiling restored to 175 nits", 175.0f, c.getEffectiveMaxSdrNits(), 0.1f);
+        assertNear("inferred peak restored to 1400 nits", 1400.0f, c.getEstimatedPeakNits(), 0.1f);
     }
 
     private static void testDebounceAndHysteresisPreventOscillation() {

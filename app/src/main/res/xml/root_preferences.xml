@@ -19,7 +19,7 @@
 
         <SwitchPreferenceCompat
             app:key="frameRateMatching"
-            app:defaultValue="false"
+            app:defaultValue="true"
             app:summaryOn="@string/pref_framerate_matching_on"
             app:summaryOff="@string/pref_framerate_matching_off"
             app:title="@string/pref_framerate_matching" />
@@ -32,7 +32,7 @@
             app:title="@string/pref_hdr_headroom_lock" />
 
         <ListPreference
-            app:defaultValue="40"
+            app:defaultValue="70"
             app:entries="@array/hdr_readability_floor_entries"
             app:entryValues="@array/hdr_readability_floor_values"
             app:key="hdrReadabilityFloor"
