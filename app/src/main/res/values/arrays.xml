@@ -25,4 +25,16 @@
     <item>2</item>
     <item>0</item>
   </string-array>
+
+  <string-array name="hdr_readability_floor_entries">
+    <item>@string/pref_hdr_floor_dim</item>
+    <item>@string/pref_hdr_floor_room</item>
+    <item>@string/pref_hdr_floor_bright</item>
+  </string-array>
+
+  <string-array name="hdr_readability_floor_values">
+    <item>20</item>
+    <item>40</item>
+    <item>70</item>
+  </string-array>
 </resources>

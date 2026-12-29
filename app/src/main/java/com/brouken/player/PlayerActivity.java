@@ -31,6 +31,9 @@ import android.media.audiofx.AudioEffect;
 import android.media.audiofx.LoudnessEnhancer;
 import android.net.Uri;
 import android.os.Build;
+import androidx.media3.exoplayer.analytics.AnalyticsListener;
+import androidx.media3.common.ColorInfo;
+import android.os.SystemClock;
 import android.os.Bundle;
 import android.os.Parcelable;
 import android.provider.DocumentsContract;
@@ -51,7 +54,9 @@ import android.view.MotionEvent;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Display;
 import android.view.Window;
+import android.view.WindowManager;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.accessibility.CaptioningManager;
@@ -139,6 +144,8 @@ public class PlayerActivity extends Activity {
 
     public Prefs mPrefs;
     public BrightnessControl mBrightnessControl;
+    private Object hdrRatioHelper;
+    private AnalyticsListener videoAnalyticsListener;
     public static boolean haveMedia;
     private boolean videoLoading;
     public static boolean controllerVisible;
@@ -195,6 +202,8 @@ public class PlayerActivity extends Activity {
     public static boolean locked = false;
     private Thread nextUriThread;
     public Thread frameRateSwitchThread;
+    volatile int frameRateSwitchGeneration = 0;
+    private Runnable frameRateWatchdog;
 
     public static boolean restoreControllerTimeout = false;
     public static boolean shortControllerTimeout = false;
@@ -653,6 +662,7 @@ public class PlayerActivity extends Activity {
         playerListener = new PlayerListener();
 
         mBrightnessControl = new BrightnessControl(this);
+        mBrightnessControl.configureFromPrefs(mPrefs);
         if (mPrefs.brightness >= 0) {
             mBrightnessControl.currentBrightnessLevel = mPrefs.brightness;
             mBrightnessControl.setScreenBrightness(mBrightnessControl.levelToBrightness(mBrightnessControl.currentBrightnessLevel));
@@ -791,6 +801,7 @@ public class PlayerActivity extends Activity {
     @Override
     public void onStart() {
         super.onStart();
+        registerHdrRatioListener();
         alive = true;
         if (!(isTvBox && Build.VERSION.SDK_INT >= 31)) {
             updateSubtitleStyle(this);
@@ -822,11 +833,57 @@ public class PlayerActivity extends Activity {
     public void onStop() {
         super.onStop();
         alive = false;
+        cleanupFrameRateSwitch(true);
+        unregisterHdrRatioListener();
         if (Build.VERSION.SDK_INT >= 31) {
             playerView.removeCallbacks(barsHider);
         }
         playerView.setCustomErrorMessage(null);
         releasePlayer(false);
+    }
+
+    void armFrameRateWatchdog(final boolean shouldPlay) {
+        if (playerView == null) {
+            return;
+        }
+        if (frameRateWatchdog != null) {
+            playerView.removeCallbacks(frameRateWatchdog);
+        }
+        frameRateWatchdog = () -> {
+            if (!isFinishing() && !isDestroyed() && play) {
+                Utils.playIfCan(PlayerActivity.this, shouldPlay);
+            }
+        };
+        playerView.postDelayed(frameRateWatchdog, 1500L);
+    }
+
+    void cancelFrameRateWatchdogAndListener() {
+        if (playerView != null && frameRateWatchdog != null) {
+            playerView.removeCallbacks(frameRateWatchdog);
+            frameRateWatchdog = null;
+        }
+        if (displayManager != null && displayListener != null) {
+            displayManager.unregisterDisplayListener(displayListener);
+        }
+    }
+
+    void cleanupFrameRateSwitch(final boolean resetPreferredMode) {
+        frameRateSwitchGeneration++;
+        if (frameRateSwitchThread != null) {
+            frameRateSwitchThread.interrupt();
+            frameRateSwitchThread = null;
+        }
+        cancelFrameRateWatchdogAndListener();
+        if (resetPreferredMode && Build.VERSION.SDK_INT >= 23) {
+            Window window = getWindow();
+            if (window != null) {
+                WindowManager.LayoutParams lp = window.getAttributes();
+                if (lp.preferredDisplayModeId != 0) {
+                    lp.preferredDisplayModeId = 0;
+                    window.setAttributes(lp);
+                }
+            }
+        }
     }
 
     @SuppressLint("GestureBackNavigation")
@@ -1227,6 +1284,10 @@ public class PlayerActivity extends Activity {
             }
         } else if (requestCode == REQUEST_SETTINGS) {
             mPrefs.loadUserPreferences();
+            if (mBrightnessControl != null) {
+                mBrightnessControl.configureFromPrefs(mPrefs);
+                mBrightnessControl.applyCurrentLevelSilently();
+            }
             updateSubtitleStyle(this);
         } else {
             super.onActivityResult(requestCode, resultCode, data);
@@ -1252,6 +1313,9 @@ public class PlayerActivity extends Activity {
 
         if (player != null) {
             player.removeListener(playerListener);
+            if (videoAnalyticsListener != null) {
+                player.removeAnalyticsListener(videoAnalyticsListener);
+            }
             player.clearMediaItems();
             player.release();
             player = null;
@@ -1437,6 +1501,27 @@ public class PlayerActivity extends Activity {
         }
 
         player.addListener(playerListener);
+        if (videoAnalyticsListener == null) {
+            videoAnalyticsListener = new AnalyticsListener() {
+                @Override
+                public void onVideoDecoderInitialized(EventTime eventTime, String decoderName, long initializedTimestampMs, long initializationDurationMs) {
+                    if (mBrightnessControl != null) {
+                        boolean isHw = decoderName != null
+                                && !decoderName.startsWith("c2.android.")
+                                && !decoderName.startsWith("OMX.google.");
+                        mBrightnessControl.setHardwareDecoder(isHw);
+                    }
+                }
+
+                @Override
+                public void onVideoInputFormatChanged(EventTime eventTime, Format format, androidx.media3.exoplayer.DecoderReuseEvaluation decoderReuseEvaluation) {
+                    if (mBrightnessControl != null && format != null) {
+                        mBrightnessControl.setHdrVideo(ColorInfo.isTransferHdr(format.colorInfo));
+                    }
+                }
+            };
+        }
+        player.addAnalyticsListener(videoAnalyticsListener);
         player.prepare();
 
         if (restorePlayState) {
@@ -1580,6 +1665,9 @@ public class PlayerActivity extends Activity {
                     }
 
                     final Format format = player.getVideoFormat();
+                    if (mBrightnessControl != null && format != null) {
+                        mBrightnessControl.setHdrVideo(ColorInfo.isTransferHdr(format.colorInfo));
+                    }
 
                     if (format != null) {
                         if (!isTvBox && mPrefs.orientation == Utils.Orientation.VIDEO) {
@@ -1620,15 +1708,13 @@ public class PlayerActivity extends Activity {
 
                                     @Override
                                     public void onDisplayChanged(int displayId) {
+                                        Window w = getWindow();
+                                        Display currentDisplay = (w != null && w.getDecorView() != null) ? w.getDecorView().getDisplay() : null;
+                                        if (currentDisplay != null && displayId != currentDisplay.getDisplayId()) {
+                                            return;
+                                        }
                                         if (play) {
-                                            play = false;
-                                            displayManager.unregisterDisplayListener(this);
-                                            if (player != null) {
-                                                player.play();
-                                            }
-                                            if (playerView != null) {
-                                                playerView.hideController();
-                                            }
+                                            Utils.playIfCan(PlayerActivity.this, true);
                                         }
                                     }
                                 };
@@ -1638,9 +1724,7 @@ public class PlayerActivity extends Activity {
                         switched = Utils.switchFrameRate(PlayerActivity.this, mPrefs.mediaUri, play);
                     }
                     if (!switched) {
-                        if (displayManager != null) {
-                            displayManager.unregisterDisplayListener(displayListener);
-                        }
+                        cancelFrameRateWatchdogAndListener();
                         if (play) {
                             play = false;
                             player.play();
@@ -2421,6 +2505,81 @@ public class PlayerActivity extends Activity {
             } else {
                 buttonRotation.setImageResource(R.drawable.ic_screen_landscape_24dp);
             }
+        }
+    }
+
+    @Override
+    public void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        registerHdrRatioListener();
+    }
+
+    private void registerHdrRatioListener() {
+        if (Build.VERSION.SDK_INT >= 34 && mBrightnessControl != null) {
+            if (hdrRatioHelper == null) {
+                hdrRatioHelper = new Api34HdrHelper(this);
+            }
+            ((Api34HdrHelper) hdrRatioHelper).register();
+        }
+    }
+
+    private void unregisterHdrRatioListener() {
+        if (Build.VERSION.SDK_INT >= 34 && hdrRatioHelper instanceof Api34HdrHelper) {
+            ((Api34HdrHelper) hdrRatioHelper).unregister();
+        }
+    }
+
+    @RequiresApi(34)
+    private static final class Api34HdrHelper {
+        private final PlayerActivity activity;
+        private Display registeredDisplay;
+        private java.util.function.Consumer<Display> listener;
+
+        Api34HdrHelper(PlayerActivity activity) {
+            this.activity = activity;
+        }
+
+        void register() {
+            if (registeredDisplay != null) {
+                return;
+            }
+            Window w = activity.getWindow();
+            Display display = (w != null && w.getDecorView() != null) ? w.getDecorView().getDisplay() : null;
+            if (display == null) {
+                return;
+            }
+            boolean available = display.isHdrSdrRatioAvailable();
+            activity.mBrightnessControl.setDisplayHdrRatioAvailable(available);
+            if (!available) {
+                return;
+            }
+            Display.Mode mode = display.getMode();
+            float hz = mode != null ? mode.getRefreshRate() : 60f;
+            activity.mBrightnessControl.onLiveHdrSdrRatio(
+                    display.getHdrSdrRatio(), hz, SystemClock.elapsedRealtime());
+
+            listener = d -> {
+                if (d == null || activity.isFinishing() || activity.isDestroyed() || activity.mBrightnessControl == null) {
+                    return;
+                }
+                Display.Mode m = d.getMode();
+                float currentHz = m != null ? m.getRefreshRate() : 60f;
+                activity.mBrightnessControl.onLiveHdrSdrRatio(
+                        d.getHdrSdrRatio(), currentHz, SystemClock.elapsedRealtime());
+            };
+            display.registerHdrSdrRatioChangedListener(ContextCompat.getMainExecutor(activity), listener);
+            registeredDisplay = display;
+        }
+
+        void unregister() {
+            if (registeredDisplay != null && listener != null) {
+                try {
+                    registeredDisplay.unregisterHdrSdrRatioChangedListener(listener);
+                } catch (Exception ignored) {
+                }
+            }
+            registeredDisplay = null;
+            listener = null;
         }
     }
 }

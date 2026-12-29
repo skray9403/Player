@@ -25,6 +25,21 @@
             app:title="@string/pref_framerate_matching" />
 
         <SwitchPreferenceCompat
+            app:key="hdrHeadroomLock"
+            app:defaultValue="true"
+            app:summaryOn="@string/pref_hdr_headroom_lock_on"
+            app:summaryOff="@string/pref_hdr_headroom_lock_off"
+            app:title="@string/pref_hdr_headroom_lock" />
+
+        <ListPreference
+            app:defaultValue="40"
+            app:entries="@array/hdr_readability_floor_entries"
+            app:entryValues="@array/hdr_readability_floor_values"
+            app:key="hdrReadabilityFloor"
+            app:title="@string/pref_hdr_readability_floor"
+            app:useSimpleSummaryProvider="true" />
+
+        <SwitchPreferenceCompat
             app:key="autoPiP"
             app:defaultValue="false"
             app:summaryOn="@string/pref_auto_pip_on"

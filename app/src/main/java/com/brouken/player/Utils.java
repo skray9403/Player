@@ -506,69 +506,68 @@ class Utils {
 
     @RequiresApi(api = Build.VERSION_CODES.M)
     static void handleFrameRate(final PlayerActivity activity, float frameRate, boolean play) {
+        handleFrameRate(activity, frameRate, play, activity.frameRateSwitchGeneration);
+    }
+
+    @RequiresApi(api = Build.VERSION_CODES.M)
+    static void handleFrameRate(final PlayerActivity activity, float frameRate, boolean play, final int generation) {
         activity.runOnUiThread(() -> {
+            if (activity.isFinishing() || activity.isDestroyed()
+                    || generation != activity.frameRateSwitchGeneration) {
+                return;
+            }
+
             boolean switchingModes = false;
 
             if (BuildConfig.DEBUG)
                 Toast.makeText(activity, "Video frameRate: " + frameRate, Toast.LENGTH_LONG).show();
 
-            if (frameRate > 0) {
-                Display display = activity.getWindow().getDecorView().getDisplay();
-                if (display == null) {
-                    return;
-                }
-                Display.Mode[] supportedModes = display.getSupportedModes();
-                Display.Mode activeMode = display.getMode();
+            if (Float.isFinite(frameRate) && frameRate > 0f) {
+                Window activityWindow = activity.getWindow();
+                Display display = (activityWindow != null && activityWindow.getDecorView() != null) ? activityWindow.getDecorView().getDisplay() : null;
+                if (display != null) {
+                    Display.Mode[] supportedModes = display.getSupportedModes();
+                    Display.Mode activeMode = display.getMode();
 
-                if (supportedModes.length > 1) {
-                    // Refresh rate >= video FPS
-                    List<Display.Mode> modesHigh = new ArrayList<>();
-                    // Max refresh rate
-                    Display.Mode modeTop = activeMode;
-                    int modesResolutionCount = 0;
-
-                    // Filter only resolutions same as current
-                    for (Display.Mode mode : supportedModes) {
-                        if (mode.getPhysicalWidth() == activeMode.getPhysicalWidth() &&
-                                mode.getPhysicalHeight() == activeMode.getPhysicalHeight()) {
-                            modesResolutionCount++;
-
-                            if (normRate(mode.getRefreshRate()) >= normRate(frameRate))
-                                modesHigh.add(mode);
-
-                            if (normRate(mode.getRefreshRate()) > normRate(modeTop.getRefreshRate()))
-                                modeTop = mode;
+                    if (supportedModes != null && supportedModes.length > 1 && activeMode != null) {
+                        List<RefreshRateMatcher.ModeOption> options = new ArrayList<>(supportedModes.length);
+                        RefreshRateMatcher.ModeOption activeOption = new RefreshRateMatcher.ModeOption(
+                                activeMode.getModeId(),
+                                activeMode.getPhysicalWidth(),
+                                activeMode.getPhysicalHeight(),
+                                activeMode.getRefreshRate()
+                        );
+                        StringBuilder modesLog = new StringBuilder("Available refreshRates:");
+                        for (Display.Mode mode : supportedModes) {
+                            if (mode == null) continue;
+                            modesLog.append(" ").append(mode.getRefreshRate());
+                            options.add(new RefreshRateMatcher.ModeOption(
+                                    mode.getModeId(),
+                                    mode.getPhysicalWidth(),
+                                    mode.getPhysicalHeight(),
+                                    mode.getRefreshRate()
+                            ));
                         }
-                    }
 
-                    if (modesResolutionCount > 1) {
-                        Display.Mode modeBest = null;
-                        String modes = "Available refreshRates:";
+                        RefreshRateMatcher.ModeOption modeBest =
+                                RefreshRateMatcher.selectBestMode(frameRate, activeOption, options);
 
-                        for (Display.Mode mode : modesHigh) {
-                            modes += " " + mode.getRefreshRate();
-                            if (normRate(mode.getRefreshRate()) % normRate(frameRate) <= 0.0001f) {
-                                if (modeBest == null || normRate(mode.getRefreshRate()) > normRate(modeBest.getRefreshRate())) {
-                                    modeBest = mode;
+                        if (modeBest != null) {
+                            switchingModes = modeBest.modeId != activeMode.getModeId();
+                            if (switchingModes) {
+                                Window window = activity.getWindow();
+                                WindowManager.LayoutParams layoutParams = window.getAttributes();
+                                layoutParams.preferredDisplayModeId = modeBest.modeId;
+                                window.setAttributes(layoutParams);
+                                if (play) {
+                                    activity.armFrameRateWatchdog(true);
                                 }
                             }
+                            if (BuildConfig.DEBUG)
+                                Toast.makeText(activity, modesLog + "\n" +
+                                        "Video frameRate: " + frameRate + "\n" +
+                                        "Current display refreshRate: " + modeBest.refreshRate, Toast.LENGTH_LONG).show();
                         }
-
-                        Window window = activity.getWindow();
-                        WindowManager.LayoutParams layoutParams = window.getAttributes();
-
-                        if (modeBest == null)
-                            modeBest = modeTop;
-
-                        switchingModes = !(modeBest.getModeId() == activeMode.getModeId());
-                        if (switchingModes) {
-                            layoutParams.preferredDisplayModeId = modeBest.getModeId();
-                            window.setAttributes(layoutParams);
-                        }
-                        if (BuildConfig.DEBUG)
-                            Toast.makeText(activity, modes + "\n" +
-                                    "Video frameRate: " + frameRate + "\n" +
-                                    "Current display refreshRate: " + modeBest.getRefreshRate(), Toast.LENGTH_LONG).show();
                     }
                 }
             }
@@ -580,7 +579,9 @@ class Utils {
     }
 
     static void playIfCan(final PlayerActivity activity, boolean play) {
+        activity.cancelFrameRateWatchdogAndListener();
         if (play) {
+            activity.play = false;
             if (PlayerActivity.player != null)
                 PlayerActivity.player.play();
             if (activity.playerView != null)
@@ -816,7 +817,7 @@ class Utils {
             for (int i = 1; i < (timestamps.size() - ignoreSamples); i++) {
                 totalFrameDuration += (timestamps.get(i) - timestamps.get(i - 1));
             }
-            if (timestamps.size() > 1) {
+            if (timestamps.size() > ignoreSamples + 1) {
                 float averageFrameDuration = (float) totalFrameDuration / (timestamps.size() - ignoreSamples - 1);
                 frameRate = 1_000_000f / averageFrameDuration;
                 if (frameRate > 23.95f && frameRate < 23.988f) {
@@ -850,9 +851,13 @@ class Utils {
             if (activity.frameRateSwitchThread != null) {
                 activity.frameRateSwitchThread.interrupt();
             }
+            final int generation = ++activity.frameRateSwitchGeneration;
             activity.frameRateSwitchThread = new Thread(() -> {
                 float frameRate = getFrameRate(activity, uri);
-                Utils.handleFrameRate(activity, frameRate, play);
+                if (!Thread.currentThread().isInterrupted()
+                        && generation == activity.frameRateSwitchGeneration) {
+                    Utils.handleFrameRate(activity, frameRate, play, generation);
+                }
             });
             activity.frameRateSwitchThread.start();
             return true;

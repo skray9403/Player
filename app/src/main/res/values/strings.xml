@@ -19,6 +19,13 @@
     <string name="pref_framerate_matching">Auto frame rate matching</string>
     <string name="pref_framerate_matching_on">Switch display refresh rate to match video frame rate</string>
     <string name="pref_framerate_matching_off">Do not change display refresh rate</string>
+    <string name="pref_hdr_headroom_lock">HDR headroom lock</string>
+    <string name="pref_hdr_headroom_lock_on">Map brightness slider to maximum unclipped HDR/SDR ratio</string>
+    <string name="pref_hdr_headroom_lock_off">Use full brightness range for HDR video</string>
+    <string name="pref_hdr_readability_floor">HDR readability floor</string>
+    <string name="pref_hdr_floor_dim">Dim room (20 nits)</string>
+    <string name="pref_hdr_floor_room">Normal room (40 nits)</string>
+    <string name="pref_hdr_floor_bright">Bright room (70 nits)</string>
     <string name="pref_tunneling">Tunneled playback</string>
     <string name="pref_tunneling_summary">Tunneling provides better support for 4K/HDR content, but may not work on all devices</string>
     <string name="pref_auto_pip">Auto picture-in-picture</string>
