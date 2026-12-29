@@ -187,7 +187,7 @@ public class PlayerActivity extends Activity {
     private boolean restoreOrientationLock;
     private boolean restorePlayState;
     private boolean restorePlayStateAllowed;
-    private boolean play;
+    boolean play;
     private float subtitlesScale;
     private final Paint subtitleBackgroundPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private int subtitleEdgeType;
