@@ -213,13 +213,7 @@ class Utils {
         }
 
         if (volume != volumeMax || (PlayerActivity.boostLevel == 0 && !raise)) {
-            if (PlayerActivity.loudnessEnhancer != null) {
-                try {
-                    PlayerActivity.loudnessEnhancer.setEnabled(false);
-                } catch (Exception e) {
-                    e.printStackTrace();
-                }
-            }
+
             audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, raise ? AudioManager.ADJUST_RAISE : AudioManager.ADJUST_LOWER, AudioManager.FLAG_REMOVE_SOUND_AND_VIBRATE);
             final int volumeNew = getVolume(context, false, audioManager);
             // Custom volume step on Samsung devices (Sound Assistant)
@@ -240,24 +234,12 @@ class Utils {
             else if (!raise && PlayerActivity.boostLevel > 0)
                 PlayerActivity.boostLevel--;
 
-            if (PlayerActivity.loudnessEnhancer != null) {
-                try {
-                    PlayerActivity.loudnessEnhancer.setTargetGain(PlayerActivity.boostLevel * 200);
-                } catch (Exception e) {
-                    e.printStackTrace();
-                }
-            }
+
             playerView.setCustomErrorMessage(" " + (volumeMax + PlayerActivity.boostLevel));
         }
 
         playerView.setIconVolume(volumeActive);
-        if (PlayerActivity.loudnessEnhancer != null) {
-            try {
-                PlayerActivity.loudnessEnhancer.setEnabled(PlayerActivity.boostLevel > 0);
-            } catch (Exception e) {
-                e.printStackTrace();
-            }
-        }
+        PlayerActivity.applyLoudnessEnhancerGain();
         playerView.setHighlight(PlayerActivity.boostLevel > 0);
 
         if (clear) {

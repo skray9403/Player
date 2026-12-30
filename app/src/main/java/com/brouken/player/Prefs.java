@@ -41,6 +41,9 @@ class Prefs {
     private static final String PREF_KEY_FRAMERATE_MATCHING = "frameRateMatching";
     private static final String PREF_KEY_HDR_HEADROOM_LOCK = "hdrHeadroomLock";
     private static final String PREF_KEY_HDR_READABILITY_FLOOR = "hdrReadabilityFloor";
+    private static final String PREF_KEY_HDR_SUBTITLE_DIMMING = "hdrSubtitleDimming";
+    private static final String PREF_KEY_HDR_HEALTH_HUD = "hdrHealthHud";
+    private static final String PREF_KEY_DIALOGUE_BOOST = "dialogueBoost";
     private static final String PREF_KEY_REPEAT_TOGGLE = "repeatToggle";
     private static final String PREF_KEY_SPEED = "speed";
     private static final String PREF_KEY_FILE_ACCESS = "fileAccess";
@@ -77,6 +80,9 @@ class Prefs {
     public boolean frameRateMatching = true;
     public boolean hdrHeadroomLock = true;
     public float hdrReadabilityFloor = HdrHeadroomController.FLOOR_BRIGHT_NITS;
+    public boolean hdrSubtitleDimming = true;
+    public boolean hdrHealthHud = false;
+    public boolean dialogueBoost = false;
     public boolean repeatToggle = false;
     public String fileAccess = "auto";
     public int decoderPriority = DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON;
@@ -145,6 +151,9 @@ class Prefs {
         languageAudio = mSharedPreferences.getString(PREF_KEY_LANGUAGE_AUDIO, languageAudio);
         subtitleStyleEmbedded = mSharedPreferences.getBoolean(PREF_KEY_SUBTITLE_STYLE_EMBEDDED, subtitleStyleEmbedded);
         subtitleStyleBold = mSharedPreferences.getBoolean(PREF_KEY_SUBTITLE_STYLE_BOLD, subtitleStyleBold);
+        hdrSubtitleDimming = mSharedPreferences.getBoolean(PREF_KEY_HDR_SUBTITLE_DIMMING, hdrSubtitleDimming);
+        hdrHealthHud = mSharedPreferences.getBoolean(PREF_KEY_HDR_HEALTH_HUD, hdrHealthHud);
+        dialogueBoost = mSharedPreferences.getBoolean(PREF_KEY_DIALOGUE_BOOST, dialogueBoost);
     }
 
     public void updateMedia(final Context context, final Uri uri, final String type) {

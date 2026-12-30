@@ -26,6 +26,12 @@
     <string name="pref_hdr_floor_dim">Dim room (20 nits)</string>
     <string name="pref_hdr_floor_room">Normal room (40 nits)</string>
     <string name="pref_hdr_floor_bright">Bright room (70 nits)</string>
+    <string name="pref_hdr_health_hud">HDR &amp; decoder health HUD</string>
+    <string name="pref_hdr_health_hud_on">Show live HDR format, Hz, bitrate, drops &amp; reset warnings</string>
+    <string name="pref_hdr_health_hud_off">Hide live HDR telemetry overlay</string>
+    <string name="pref_dialogue_boost">Dialogue boost (Night mode)</string>
+    <string name="pref_dialogue_boost_on">Boost quiet dialogue on 5.1/Atmos mixes</string>
+    <string name="pref_dialogue_boost_off">Keep original audio dynamics</string>
     <string name="pref_tunneling">Tunneled playback</string>
     <string name="pref_tunneling_summary">Tunneling provides better support for 4K/HDR content, but may not work on all devices</string>
     <string name="pref_auto_pip">Auto picture-in-picture</string>
@@ -62,4 +68,7 @@
     <string name="pref_subtitle_style_bold">Bold style</string>
     <string name="pref_subtitle_style_bold_on">Use bold typeface as regular</string>
     <string name="pref_subtitle_style_bold_off">Use default regular typeface</string>
+    <string name="pref_hdr_subtitle_dimming">HDR-safe dimmed subtitles</string>
+    <string name="pref_hdr_subtitle_dimming_on">Tone down white subtitles to cinema gray during HDR playback</string>
+    <string name="pref_hdr_subtitle_dimming_off">Keep standard subtitle brightness in HDR</string>
 </resources>

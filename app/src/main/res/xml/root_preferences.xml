@@ -40,6 +40,20 @@
             app:useSimpleSummaryProvider="true" />
 
         <SwitchPreferenceCompat
+            app:key="hdrHealthHud"
+            app:defaultValue="false"
+            app:summaryOn="@string/pref_hdr_health_hud_on"
+            app:summaryOff="@string/pref_hdr_health_hud_off"
+            app:title="@string/pref_hdr_health_hud" />
+
+        <SwitchPreferenceCompat
+            app:key="dialogueBoost"
+            app:defaultValue="false"
+            app:summaryOn="@string/pref_dialogue_boost_on"
+            app:summaryOff="@string/pref_dialogue_boost_off"
+            app:title="@string/pref_dialogue_boost" />
+
+        <SwitchPreferenceCompat
             app:key="autoPiP"
             app:defaultValue="false"
             app:summaryOn="@string/pref_auto_pip_on"
@@ -76,6 +90,13 @@
             android:summaryOn="@string/pref_subtitle_style_bold_on"
             android:summaryOff="@string/pref_subtitle_style_bold_off"
             app:title="@string/pref_subtitle_style_bold" />
+
+        <SwitchPreferenceCompat
+            app:key="hdrSubtitleDimming"
+            app:defaultValue="true"
+            app:summaryOn="@string/pref_hdr_subtitle_dimming_on"
+            app:summaryOff="@string/pref_hdr_subtitle_dimming_off"
+            app:title="@string/pref_hdr_subtitle_dimming" />
 
         <Preference
             app:title="@string/pref_captioning_preferences">

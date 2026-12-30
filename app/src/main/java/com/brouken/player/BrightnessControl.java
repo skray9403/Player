@@ -43,6 +43,9 @@ class BrightnessControl {
     public void setHdrVideo(final boolean isHdrVideo) {
         if (this.hdrVideoActive != isHdrVideo) {
             this.hdrVideoActive = isHdrVideo;
+            if (!isHdrVideo) {
+                this.liveHdrSdrRatio = 1.0f;
+            }
             applyWindowHdrMode(isHdrVideo);
             applyCurrentLevelSilently();
         }
@@ -56,6 +59,10 @@ class BrightnessControl {
         if (Float.isFinite(refreshRateHz) && refreshRateHz > 0f) {
             this.activeRefreshRateHz = refreshRateHz;
         }
+    }
+
+    public boolean isHdrVideoActive() {
+        return hdrVideoActive;
     }
 
     public boolean isHdrHeadroomLockActive() {
@@ -142,13 +149,15 @@ class BrightnessControl {
     }
 
     private String formatBrightnessHudMessage() {
-        if (hdrVideoActive && displayHdrRatioAvailable && liveHdrSdrRatio > 1.0f) {
-            return " " + currentBrightnessLevel
-                    + " \u00B7 " + String.format(Locale.US, "%.1fx", liveHdrSdrRatio)
-                    + " \u00B7 " + Math.round(activeRefreshRateHz) + "Hz "
-                    + (hardwareDecoder ? "HW" : "SW");
-        }
-        return " " + currentBrightnessLevel;
+        return HdrPlaybackTelemetry.formatBrightnessHud(
+                currentBrightnessLevel,
+                hdrVideoActive,
+                displayHdrRatioAvailable,
+                isHdrHeadroomLockActive(),
+                liveHdrSdrRatio,
+                activeRefreshRateHz,
+                hardwareDecoder
+        );
     }
 
     float levelToBrightness(final int level) {

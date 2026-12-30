@@ -92,6 +92,10 @@ import androidx.media3.common.text.CueGroup;
 import androidx.media3.common.text.LanguageFeatureSpan;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
+import androidx.media3.exoplayer.mediacodec.MediaCodecInfo;
+import android.view.Gravity;
+import android.graphics.drawable.GradientDrawable;
 import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.RenderersFactory;
@@ -134,7 +138,7 @@ public class PlayerActivity extends Activity {
     private AudioManager mAudioManager;
     private MediaSession mediaSession;
     private DefaultTrackSelector trackSelector;
-    public static LoudnessEnhancer loudnessEnhancer;
+    public static volatile LoudnessEnhancer loudnessEnhancer;
 
     public CustomPlayerView playerView;
     public static ExoPlayer player;
@@ -146,6 +150,10 @@ public class PlayerActivity extends Activity {
     public BrightnessControl mBrightnessControl;
     private Object hdrRatioHelper;
     private AnalyticsListener videoAnalyticsListener;
+    private final HdrPlaybackTelemetry hdrTelemetry = new HdrPlaybackTelemetry();
+    private TextView hdrHealthHudView;
+    private boolean lastSubtitleHdrState = false;
+    public static volatile boolean dialogueBoostActive = false;
     public static boolean haveMedia;
     private boolean videoLoading;
     public static boolean controllerVisible;
@@ -153,6 +161,24 @@ public class PlayerActivity extends Activity {
     public static Snackbar snackbar;
     private ExoPlaybackException errorToShow;
     public static int boostLevel = 0;
+
+    public static void applyLoudnessEnhancerGain() {
+        LoudnessEnhancer le = loudnessEnhancer;
+        if (le == null) return;
+        try {
+            if (!le.hasControl()) return;
+            int gainMb = HdrPlaybackTelemetry.computeEffectiveLoudnessGainMb(boostLevel, dialogueBoostActive);
+            boolean enable = HdrPlaybackTelemetry.shouldEnableLoudnessEnhancer(boostLevel, dialogueBoostActive);
+            le.setTargetGain(gainMb);
+            le.setEnabled(enable);
+        } catch (Exception e) { e.printStackTrace(); }
+    }
+
+    private static void releaseLoudnessEnhancer() {
+        LoudnessEnhancer le = loudnessEnhancer;
+        loudnessEnhancer = null;
+        if (le != null) { try { le.release(); } catch (Exception ignored) {} }
+    }
     private boolean isScaling = false;
     private boolean isScaleStarting = false;
     private float scaleFactor = 1.0f;
@@ -1360,8 +1386,24 @@ public class PlayerActivity extends Activity {
         DefaultExtractorsFactory extractorsFactory = new DefaultExtractorsFactory()
                 .setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS)
                 .setTsExtractorTimestampSearchBytes(1500 * TsExtractor.TS_PACKET_SIZE);
+        dialogueBoostActive = mPrefs.dialogueBoost;
+        hdrTelemetry.resetForNewMedia();
+        updateHdrHealthHudVisibility();
+        final MediaCodecSelector dvSafeCodecSelector = (mimeType, requiresSecureDecoder, requiresTunnelingDecoder) -> {
+            List<MediaCodecInfo> decoders = MediaCodecSelector.DEFAULT.getDecoderInfos(mimeType, requiresSecureDecoder, requiresTunnelingDecoder);
+            if (decoders.isEmpty() && MimeTypes.VIDEO_DOLBY_VISION.equals(mimeType)) {
+                List<MediaCodecInfo> hevcDecoders = MediaCodecSelector.DEFAULT.getDecoderInfos(MimeTypes.VIDEO_H265, requiresSecureDecoder, requiresTunnelingDecoder);
+                if (!hevcDecoders.isEmpty()) {
+                    hdrTelemetry.setUsingDvFallback(true);
+                    return hevcDecoders;
+                }
+            }
+            hdrTelemetry.setUsingDvFallback(false);
+            return decoders;
+        };
         @SuppressLint("WrongConstant") RenderersFactory renderersFactory = new DefaultRenderersFactory(this)
-                .setExtensionRendererMode(mPrefs.decoderPriority);
+                .setExtensionRendererMode(mPrefs.decoderPriority)
+                .setMediaCodecSelector(dvSafeCodecSelector);
 
         ExoPlayer.Builder playerBuilder = new ExoPlayer.Builder(this, renderersFactory)
                 .setTrackSelector(trackSelector)
@@ -1456,10 +1498,12 @@ public class PlayerActivity extends Activity {
             player.setMediaItem(mediaItemBuilder.build(), mPrefs.getPosition());
 
             try {
-                if (loudnessEnhancer != null) {
-                    loudnessEnhancer.release();
+                releaseLoudnessEnhancer();
+                int audioSessionId = player.getAudioSessionId();
+                if (audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId > 0) {
+                    loudnessEnhancer = new LoudnessEnhancer(audioSessionId);
+                    applyLoudnessEnhancerGain();
                 }
-                loudnessEnhancer = new LoudnessEnhancer(player.getAudioSessionId());
             } catch (Exception e) {
                 e.printStackTrace();
             }
@@ -1510,19 +1554,42 @@ public class PlayerActivity extends Activity {
             videoAnalyticsListener = new AnalyticsListener() {
                 @Override
                 public void onVideoDecoderInitialized(EventTime eventTime, String decoderName, long initializedTimestampMs, long initializationDurationMs) {
-                    if (mBrightnessControl != null) {
-                        boolean isHw = decoderName != null
-                                && !decoderName.startsWith("c2.android.")
-                                && !decoderName.startsWith("OMX.google.");
-                        mBrightnessControl.setHardwareDecoder(isHw);
-                    }
+                    boolean isHw = HdrPlaybackTelemetry.isHardwareDecoderName(decoderName);
+                    hdrTelemetry.recordDecoderInitialized(decoderName);
+                    if (mBrightnessControl != null) { mBrightnessControl.setHardwareDecoder(isHw); }
+                    maybeRefreshHdrHealthHud(true);
                 }
 
                 @Override
                 public void onVideoInputFormatChanged(EventTime eventTime, Format format, androidx.media3.exoplayer.DecoderReuseEvaluation decoderReuseEvaluation) {
-                    if (mBrightnessControl != null && format != null) {
-                        mBrightnessControl.setHdrVideo(ColorInfo.isTransferHdr(format.colorInfo));
+                    if (format != null) {
+                        boolean isHdr = ColorInfo.isTransferHdr(format.colorInfo);
+                        boolean isDv = MimeTypes.VIDEO_DOLBY_VISION.equals(format.sampleMimeType);
+                        boolean isHlg = format.colorInfo != null && format.colorInfo.colorTransfer == C.COLOR_TRANSFER_HLG;
+                        boolean hasStaticHdr = format.colorInfo != null && format.colorInfo.hdrStaticInfo != null && format.colorInfo.hdrStaticInfo.length > 0;
+                        int bitrate = format.bitrate != Format.NO_VALUE ? format.bitrate : (format.averageBitrate != Format.NO_VALUE ? format.averageBitrate : 0);
+                        boolean reuseNo = decoderReuseEvaluation != null && decoderReuseEvaluation.result == androidx.media3.exoplayer.DecoderReuseEvaluation.REUSE_RESULT_NO;
+                        hdrTelemetry.recordInputFormat(isDv, isHdr, isHlg, hasStaticHdr, bitrate, reuseNo);
+                        if (!isHdr) { hdrTelemetry.resetHdrSdrRatio(); }
+                        if (mBrightnessControl != null) { mBrightnessControl.setHdrVideo(isHdr); }
+                        if (lastSubtitleHdrState != isHdr) {
+                            lastSubtitleHdrState = isHdr;
+                            runOnUiThread(() -> { if (!isFinishing() && !isDestroyed()) updateSubtitleStyle(PlayerActivity.this); });
+                        }
+                        maybeRefreshHdrHealthHud(true);
                     }
+                }
+
+                @Override
+                public void onDroppedVideoFrames(EventTime eventTime, int droppedFrames, long elapsedMs) {
+                    hdrTelemetry.recordDroppedFrames(droppedFrames);
+                    maybeRefreshHdrHealthHud(false);
+                }
+
+                @Override
+                public void onBandwidthEstimate(EventTime eventTime, int totalLoadTimeMs, long totalBytesLoaded, long bitrateEstimate) {
+                    hdrTelemetry.recordBandwidthEstimate(bitrateEstimate);
+                    maybeRefreshHdrHealthHud(false);
                 }
             };
         }
@@ -1577,9 +1644,12 @@ public class PlayerActivity extends Activity {
                 restorePlayState = true;
             }
             player.removeListener(playerListener);
+            if (videoAnalyticsListener != null) { player.removeAnalyticsListener(videoAnalyticsListener); }
+            releaseLoudnessEnhancer();
             player.clearMediaItems();
             player.release();
             player = null;
+            if (hdrHealthHudView != null) { hdrHealthHudView.setVisibility(View.GONE); }
         }
         titleView.setVisibility(View.GONE);
         updateButtons(false);
@@ -1604,13 +1674,12 @@ public class PlayerActivity extends Activity {
         @Override
         public void onAudioSessionIdChanged(int audioSessionId) {
             try {
-                if (loudnessEnhancer != null) {
-                    loudnessEnhancer.release();
+                releaseLoudnessEnhancer();
+                if (audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId > 0) {
+                    loudnessEnhancer = new LoudnessEnhancer(audioSessionId);
+                    applyLoudnessEnhancerGain();
                 }
-                loudnessEnhancer = new LoudnessEnhancer(audioSessionId);
-            } catch (Exception e) {
-                e.printStackTrace();
-            }
+            } catch (Exception e) { e.printStackTrace(); }
             notifyAudioSessionUpdate(true);
         }
 
@@ -2139,8 +2208,12 @@ public class PlayerActivity extends Activity {
             final CaptionStyleCompat userStyleCompat = CaptionStyleCompat.createFromCaptionStyle(userStyle);
             subtitleBackgroundPaint.setColor(userStyle.hasBackgroundColor() ? userStyleCompat.backgroundColor : Color.TRANSPARENT);
             subtitleEdgeType = userStyle.hasEdgeType() ? userStyleCompat.edgeType : CaptionStyleCompat.EDGE_TYPE_OUTLINE;
+            final int baseForeground = userStyle.hasForegroundColor() ? userStyleCompat.foregroundColor : Color.WHITE;
+            final boolean hdrActive = mBrightnessControl != null && mBrightnessControl.isHdrVideoActive();
+            lastSubtitleHdrState = hdrActive;
+            final int effectiveForeground = HdrPlaybackTelemetry.resolveSubtitleForegroundColor(baseForeground, hdrActive, mPrefs != null && mPrefs.hdrSubtitleDimming);
             final CaptionStyleCompat captionStyle = new CaptionStyleCompat(
-                    userStyle.hasForegroundColor() ? userStyleCompat.foregroundColor : Color.WHITE,
+                    effectiveForeground,
                     Color.TRANSPARENT,
                     userStyle.hasWindowColor() ? userStyleCompat.windowColor : Color.TRANSPARENT,
                     subtitleEdgeType,
@@ -2526,6 +2599,49 @@ public class PlayerActivity extends Activity {
         registerHdrRatioListener();
     }
 
+    private void ensureHdrHealthHudView() {
+        if (hdrHealthHudView != null) return;
+        final CoordinatorLayout root = findViewById(R.id.coordinatorLayout);
+        if (root == null) return;
+        TextView tv = new TextView(this);
+        tv.setTextColor(0xFFE0E0E0);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        tv.setTypeface(Typeface.MONOSPACE);
+        tv.setClickable(false); tv.setFocusable(false);
+        tv.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        int padH = Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 8, getResources().getDisplayMetrics()));
+        int padV = Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 4, getResources().getDisplayMetrics()));
+        tv.setPadding(padH, padV, padH, padV);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xAA000000);
+        bg.setCornerRadius(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 8, getResources().getDisplayMetrics()));
+        tv.setBackground(bg);
+        CoordinatorLayout.LayoutParams lp = new CoordinatorLayout.LayoutParams(CoordinatorLayout.LayoutParams.WRAP_CONTENT, CoordinatorLayout.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.TOP | Gravity.START;
+        lp.setMargins(Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 16, getResources().getDisplayMetrics())), Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 42, getResources().getDisplayMetrics())), 0, 0);
+        tv.setLayoutParams(lp);
+        tv.setVisibility(View.GONE);
+        root.addView(tv);
+        hdrHealthHudView = tv;
+    }
+
+    private void updateHdrHealthHudVisibility() {
+        if (mPrefs != null && mPrefs.hdrHealthHud) {
+            ensureHdrHealthHudView();
+            if (hdrHealthHudView != null) { hdrHealthHudView.setVisibility(View.VISIBLE); hdrHealthHudView.setText(hdrTelemetry.formatHudLine()); }
+        } else if (hdrHealthHudView != null) { hdrHealthHudView.setVisibility(View.GONE); }
+    }
+
+    private void maybeRefreshHdrHealthHud(final boolean force) {
+        if (mPrefs == null || !mPrefs.hdrHealthHud || isFinishing() || isDestroyed()) return;
+        if (!hdrTelemetry.shouldUpdateHud(SystemClock.elapsedRealtime(), force)) return;
+        runOnUiThread(() -> {
+            if (mPrefs == null || !mPrefs.hdrHealthHud || isFinishing() || isDestroyed()) return;
+            ensureHdrHealthHudView();
+            if (hdrHealthHudView != null) { hdrHealthHudView.setVisibility(View.VISIBLE); hdrHealthHudView.setText(hdrTelemetry.formatHudLine()); }
+        });
+    }
+
     private void registerHdrRatioListener() {
         if (Build.VERSION.SDK_INT >= 34 && mBrightnessControl != null) {
             if (hdrRatioHelper == null) {
@@ -2567,17 +2683,21 @@ public class PlayerActivity extends Activity {
             }
             Display.Mode mode = display.getMode();
             float hz = mode != null ? mode.getRefreshRate() : 60f;
-            activity.mBrightnessControl.onLiveHdrSdrRatio(
-                    display.getHdrSdrRatio(), hz, SystemClock.elapsedRealtime());
+            float initialRatio = display.getHdrSdrRatio();
+            activity.hdrTelemetry.recordRefreshRateHz(hz);
+            activity.hdrTelemetry.recordHdrSdrRatio(initialRatio);
+            activity.mBrightnessControl.onLiveHdrSdrRatio(initialRatio, hz, SystemClock.elapsedRealtime());
+            activity.maybeRefreshHdrHealthHud(true);
 
             listener = d -> {
-                if (d == null || activity.isFinishing() || activity.isDestroyed() || activity.mBrightnessControl == null) {
-                    return;
-                }
+                if (d == null || activity.isFinishing() || activity.isDestroyed() || activity.mBrightnessControl == null) { return; }
                 Display.Mode m = d.getMode();
                 float currentHz = m != null ? m.getRefreshRate() : 60f;
-                activity.mBrightnessControl.onLiveHdrSdrRatio(
-                        d.getHdrSdrRatio(), currentHz, SystemClock.elapsedRealtime());
+                float ratio = d.getHdrSdrRatio();
+                activity.hdrTelemetry.recordRefreshRateHz(currentHz);
+                activity.hdrTelemetry.recordHdrSdrRatio(ratio);
+                activity.mBrightnessControl.onLiveHdrSdrRatio(ratio, currentHz, SystemClock.elapsedRealtime());
+                activity.maybeRefreshHdrHealthHud(false);
             };
             display.registerHdrSdrRatioChangedListener(ContextCompat.getMainExecutor(activity), listener);
             registeredDisplay = display;
